@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Skylanders Android NFC & SKYL Reader</title>
+    <style>
+        body {
+            font-family: 'Segoe UI', Roboto, sans-serif;
+            background-color: #121214;
+            color: #e1e1e6;
+            padding: 20px;
+            margin: 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }
+        h1 { color: #987bf6; font-size: 1.8rem; text-align: center; }
+        .card {
+            background-color: #202024;
+            border: 1px solid #323238;
+            border-radius: 12px;
+            padding: 20px;
+            width: 100%;
+            max-width: 450px;
+            margin-bottom: 20px;
+            box-sizing: border-box;
+        }
+        h2 { font-size: 1.2rem; margin-top: 0; color: #00b37e; }
+        button, input[type="file"]::file-selector-button {
+            background-color: #00b37e;
+            color: #fff;
+            border: none;
+            padding: 12px 20px;
+            font-size: 1rem;
+            font-weight: bold;
+            border-radius: 6px;
+            cursor: pointer;
+            width: 100%;
+            transition: background 0.2s;
+        }
+        button:hover { background-color: #00875f; }
+        input[type="file"] { width: 100%; margin-top: 10px; }
+        .status { margin-top: 10px; font-size: 0.9rem; color: #8d8d99; text-align: center; }
+        #dataDisplay {
+            background-color: #121214;
+            border: 1px solid #323238;
+            border-radius: 6px;
+            padding: 15px;
+            font-family: monospace;
+            white-space: pre-wrap;
+            color: #e1e1e6;
+            margin-top: 15px;
+            font-size: 0.9rem;
+        }
+    </style>
+</head>
+<body>
+
+    <h1>Skylanders Android Tool</h1>
+
+    <div class="card">
+        <h2>1. Carica File .skyl (Senza Statuina)</h2>
+        <p style="font-size: 0.9rem; color: #8d8d99;">Seleziona un file di dump dal tuo smartphone per analizzarlo.</p>
+        <input type="file" id="fileInput" accept=".skyl,.bin">
+        <div id="fileStatus" class="status">Nessun file caricato</div>
+    </div>
+
+    <div class="card">
+        <h2>2. Leggi Statuina (NFC del Telefono)</h2>
+        <p style="font-size: 0.9rem; color: #8d8d99;">Attiva l'NFC nelle impostazioni di Android, clicca il pulsante e avvicina uno Skylander al retro del telefono.</p>
+        <button id="scanNfcBtn">Avvia Scansione NFC</button>
+        <div id="nfcStatus" class="status">NFC Pronto</div>
+    </div>
+
+    <div class="card" style="max-width: 450px;">
+        <h2>Dati Estratti</h2>
+        <div id="dataDisplay">In attesa di dati...</div>
+    </div>
+
+    <script>
+        const fileInput = document.getElementById('fileInput');
+        const fileStatus = document.getElementById('fileStatus');
+        const scanNfcBtn = document.getElementById('scanNfcBtn');
+        const nfcStatus = document.getElementById('nfcStatus');
+        const dataDisplay = document.getElementById('dataDisplay');
+
+        // --- GESTIONE FILE .SKYL ---
+        fileInput.addEventListener('change', function(e) {
+            const file = e.target.files[0];
+            if (!file) return;
+
+            fileStatus.innerText = `Caricato: ${file.name}`;
+            const reader = new FileReader();
+            
+            reader.onload = function(evt) {
+                const buffer = new Uint8Array(evt.target.result);
+                
+                if (buffer.length < 1024) {
+                    parseDataError("Il file è troppo piccolo per essere un dump valido (richiesti 1024 byte).");
+                    return;
+                }
+                
+                parseSkylandersData(buffer, "File .skyl locale");
+            };
+            
+            reader.readAsArrayBuffer(file);
+        });
+
+        // --- GESTIONE NFC SU ANDROID ---
+        scanNfcBtn.addEventListener('click', async () => {
+            if (!('NDEFReader' in window)) {
+                alert("WebNFC non è supportato da questo browser su Android. Usa Google Chrome.");
+                nfcStatus.innerText = "Errore: WebNFC non supportato.";
+                return;
+            }
+
+            try {
+                const ndef = new NDEFReader();
+                nfcStatus.innerText = "Avvicina lo Skylander al telefono...";
+                await ndef.scan();
+                
+                ndef.addEventListener("readingerror", () => {
+                    nfcStatus.innerText = "Errore di lettura. Riprova.";
+                });
+
+                ndef.addEventListener("reading", ({ message, serialNumber }) => {
+                    nfcStatus.innerText = "Statuina Rilevata!";
+                    
+                    // Nota: WebNFC standard legge i record NDEF. I chip degli Skylanders sono MIFARE Classic/Ultralight non-NDEF standard, 
+                    // quindi l'NFC del telefono estrarrà principalmente l'UID (Serial Number).
+                    let info = `=== INFO NFC ANDROID ===\n`;
+                    info += `UID Statuina (Hex): ${serialNumber}\n\n`;
+                    info += `Nota: Android blocca l'accesso ai settori crittografati MIFARE Classic senza i permessi di Root. Usa la sezione 1 per analizzare i dati completi dai file .skyl.`;
+                    
+                    dataDisplay.innerText = info;
+                });
+
+            } catch (error) {
+                console.error(error);
+                nfcStatus.innerText = "Errore: " + error.message;
+            }
+        });
+
+        // --- PARSER DEI DATI (Analisi dell'array di byte) ---
+        function parseSkylandersData(buffer, sorgente) {
+            // Estrazione ID del Personaggio (Settore 0, di solito byte 0x00-0x01 o simili a seconda della serie)
+            const characterID = (buffer[0x00] << 8) | buffer[0x01];
+            
+            // I dati di XP e Monete cambiano posizione a seconda che sia attivo il blocco A o il blocco B (sistema speculare)
+            // Nel dump standard .skyl, le monete si trovano spesso nel Settore 1 (es. byte 0x44 o 0x45)
+            // Questa è una decodifica semplificata indicativa per mostrare la logica:
+            const monete = (buffer[68] << 8) | buffer[69]; 
+            const esperienza = (buffer[72] << 16) | (buffer[73] << 8) | buffer[74];
+
+            let report = `Sorgente: ${sorgente}\n`;
+            report += `--------------------------------\n`;
+            report += `Dimensione Dump: ${buffer.length} byte\n`;
+            report += `ID Personaggio (Hex): 0x${characterID.toString(16).toUpperCase()}\n`;
+            report += `Monete rilevate*: ${monete}\n`;
+            report += `Punti Esperienza*: ${esperienza}\n\n`;
+            report += `*Nota: I valori reali potrebbero apparire alterati se il file .skyl appartiene a una serie recente (Trap Team/Imaginators) che usa una crittografia dei blocchi più complessa.`;
+
+            dataDisplay.innerText = report;
+        }
+
+        function parseDataError(msg) {
+            dataDisplay.innerText = `Errore di analisi:\n${msg}`;
+        }
+    </script>
+</body>
+</html>
